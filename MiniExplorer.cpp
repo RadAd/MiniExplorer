@@ -14,6 +14,7 @@
 
 #include <tchar.h>
 #include <string>
+#include <deque>
 #include <set>
 #include <vector>
 
@@ -21,6 +22,7 @@
 #include "Format.h"
 
 #define CD_COMMAND_LINE 524
+#define WM_PROCESS_COMMANDS (WM_APP + 1)
 
 HWND s_MainWnd = NULL;
 
@@ -58,6 +60,14 @@ CMiniExplorerWnd* GetMiniExplorer(int id)
             return wnd;
     }
     return nullptr;
+}
+
+void BringToFront(HWND hWnd)
+{
+    // SetForegroundWindow doesn't restore a minimized window
+    if (IsIconic(hWnd))
+        ShowWindow(hWnd, SW_RESTORE);
+    SetForegroundWindow(hWnd);
 }
 
 // Read the pidl of a registry entry, returns false if it is missing or corrupt
@@ -184,16 +194,16 @@ int DelMRU(CRegKey& reg, int id)
     return id;
 }
 
-HRESULT BrowseFolder(int id, CComPtr<IShellFolder> pShellFolder, std::wstring name, HICON hIcon, const MiniExplorerSettings& settings, _In_ int nShowCmd, RECT* pRect)
+HRESULT BrowseFolder(int id, CComPtr<IShellFolder> pShellFolder, PCUIDLIST_ABSOLUTE pidl, std::wstring name, HICON hIcon, const MiniExplorerSettings& settings, _In_ int nShowCmd, RECT* pRect)
 {
-    CMiniExplorerWnd* mainwnd = new CMiniExplorerWnd(id, pShellFolder);
+    CMiniExplorerWnd* mainwnd = new CMiniExplorerWnd(id, pShellFolder, pidl);
     if (!mainwnd->Create(s_MainWnd, pRect, (name + L" - " + CMiniExplorerWnd::GetWndCaption()).c_str(), 0, 0, 0U, const_cast<MiniExplorerSettings*>(&settings)))
     {
         const HRESULT hr = mainwnd->GetCreateResult();
         delete mainwnd; // OnFinalMessage only deletes windows that were successfully created
         return hr;
     }
-    mainwnd->SetIcon(hIcon);
+    mainwnd->SetFolderIcon(hIcon);
     mainwnd->ShowWindow(nShowCmd);
     return S_OK;
 }
@@ -249,12 +259,12 @@ HRESULT BrowseFolder(int id, PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings
 
     // TODO Get hIcon
 
-    return BrowseFolder(id, pFolder, static_cast<wchar_t*>(folder_name), NULL, ViewMode, nShowCmd, pRect);
+    return BrowseFolder(id, pFolder, pidl, static_cast<wchar_t*>(folder_name), NULL, ViewMode, nShowCmd, pRect);
 #else
     SHFILEINFO sfi = {};
     SHGetFileInfo(reinterpret_cast<LPCTSTR>(pidl), 0, &sfi, sizeof(sfi), SHGFI_PIDL | SHGFI_DISPLAYNAME | SHGFI_ICON);
 
-    hr = BrowseFolder(id, pFolder, sfi.szDisplayName, sfi.hIcon, settings, nShowCmd, pRect);
+    hr = BrowseFolder(id, pFolder, pidl, sfi.szDisplayName, sfi.hIcon, settings, nShowCmd, pRect);
     if (FAILED(hr))
     {
         if (sfi.hIcon != NULL)
@@ -343,11 +353,14 @@ bool AddMiniExplorer(_In_ int nShowCmd)
     CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl(SHBrowseForFolder(&bi));
     if (spidl)
     {
+        // Process any favourites removed from the jump list first, otherwise adding one of them again would be undone
+        CreateJumpList();
+
         CMiniExplorerWnd* wnd = GetMiniExplorer(spidl);
         if (wnd != nullptr && wnd->GetId() >= 0)
         {
             // Window is already a favourite
-            SetForegroundWindow(*wnd);
+            BringToFront(*wnd);
         }
         else
         {
@@ -407,7 +420,7 @@ bool OpenFavourite(PCUIDLIST_ABSOLUTE pidl)
     CMiniExplorerWnd* wnd = GetMiniExplorer(id);
     if (wnd != nullptr)
     {
-        SetForegroundWindow(*wnd);
+        BringToFront(*wnd);
         return true;
     }
     else
@@ -429,7 +442,7 @@ void OpenMRU(PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings)
     CMiniExplorerWnd* wnd = GetMiniExplorer(pidl);
     if (wnd != nullptr)
     {
-        SetForegroundWindow(*wnd);
+        BringToFront(*wnd);
         const int id = wnd->GetId();
         if (id < 0)
             AddMRU(reg, -id);
@@ -468,6 +481,9 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(lpCmdLine, &argc);
+    if (argv == nullptr)
+        return false;
+
     if (argc > 1 && _wcsicmp(argv[1], _T("/Add")) == 0)
     {
         if (AddMiniExplorer(SW_SHOW))
@@ -501,7 +517,7 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
         }
         else
         {
-            SetForegroundWindow(*wnd);
+            BringToFront(*wnd);
         }
 
         return true;
@@ -602,18 +618,55 @@ public:
 
     BEGIN_MSG_MAP(CMainWnd)
         MSG_WM_COPYDATA(OnCopyData)
+        MESSAGE_HANDLER_EX(WM_PROCESS_COMMANDS, OnProcessCommands)
     END_MSG_MAP()
+
+    bool HasPendingCommands() const
+    {
+        return !m_commands.empty();
+    }
 
 private:
     BOOL OnCopyData(CWindow wnd, PCOPYDATASTRUCT pCopyDataStruct)
     {
-        if (pCopyDataStruct->dwData == CD_COMMAND_LINE)
+        // This can come from any process so check it is valid
+        if (pCopyDataStruct == nullptr || pCopyDataStruct->dwData != CD_COMMAND_LINE
+            || pCopyDataStruct->lpData == nullptr || pCopyDataStruct->cbData % sizeof(WCHAR) != 0)
+            return FALSE;
+
+        const WCHAR* data = static_cast<const WCHAR*>(pCopyDataStruct->lpData);
+        const std::wstring cmdline(data, wcsnlen(data, pCopyDataStruct->cbData / sizeof(WCHAR)));
+        if (cmdline.empty())
+            return FALSE;
+
+        // Don't process it here as the sender is blocked until this returns.
+        // The lock keeps this process running until it is processed, even if all the windows are closed.
+        // If there were no other locks then the last window has closed and this process is about to exit.
+        // Note GetLockCount can't be used as it is always zero for an exe module.
+        if (_pAtlModule->Lock() <= 1 || !PostMessage(WM_PROCESS_COMMANDS))
         {
-            SetForegroundWindow(m_hWnd);
-            ::ParseCommandLine((LPTSTR) pCopyDataStruct->lpData, SW_SHOW);
+            _pAtlModule->Unlock();
+            return FALSE;
         }
+        m_commands.push_back(cmdline);
+
+        SetForegroundWindow(m_hWnd);
         return TRUE;
     }
+
+    LRESULT OnProcessCommands(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/)
+    {
+        if (!m_commands.empty())
+        {
+            const std::wstring cmdline = m_commands.front();
+            m_commands.pop_front();
+            ::ParseCommandLine(cmdline.c_str(), SW_SHOW);
+            _pAtlModule->Unlock();
+        }
+        return 0;
+    }
+
+    std::deque<std::wstring> m_commands;
 };
 
 class CModule : public ATL::CAtlExeModuleT< CModule >
@@ -633,8 +686,10 @@ public:
     {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        CWindow hWnd = FindWindow(CMainWnd::GetWndClassInfo().m_wc.lpszClassName, nullptr);
-        if (hWnd)
+        // An instance may not accept the command line, ie it is running as administrator or is exiting.
+        // If none do then carry on as a new instance.
+        HWND hWnd = NULL;
+        while ((hWnd = FindWindowEx(NULL, hWnd, CMainWnd::GetWndClassInfo().m_wc.lpszClassName, nullptr)) != NULL)
         {
             COPYDATASTRUCT cds;
             cds.dwData = CD_COMMAND_LINE;
@@ -646,8 +701,8 @@ public:
             GetWindowThreadProcessId(hWnd, &pid);
             AllowSetForegroundWindow(pid);
 
-            hWnd.SendMessage(WM_COPYDATA, NULL, (LPARAM) &cds);
-            return S_FALSE;
+            if (SendMessage(hWnd, WM_COPYDATA, NULL, (LPARAM) &cds))
+                return S_FALSE;
         }
 
         //AtlInitCommonControls(0xFFFF);
@@ -658,12 +713,12 @@ public:
         // Hold a lock so that a window that fails to open doesn't post a WM_QUIT
         // when its objects are released, which would close the other windows
         Lock();
-        const bool parsed = ::ParseCommandLine(GetCommandLine(), nShowCmd);
-        const bool opened = !Registered<CMiniExplorerWnd>::get().empty();
+        ::ParseCommandLine(GetCommandLine(), nShowCmd);
+        const bool opened = !Registered<CMiniExplorerWnd>::get().empty() || main_wnd->HasPendingCommands();
         Unlock();
 
         // Without a window there would be no way for the user to exit
-        if (!parsed || !opened)
+        if (!opened)
             return -1;
 
         HRESULT hr = __super::PreMessageLoop(nShowCmd);

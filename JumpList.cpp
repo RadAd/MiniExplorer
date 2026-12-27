@@ -137,10 +137,12 @@ HRESULT _Remove(IObjectArray* poaRemoved)
     for (UINT i = 0; i < count; ++i)
     {
         CComPtr<IShellLink> psl;
-        ATLVERIFY(SUCCEEDED(poaRemoved->GetAt(i, IID_PPV_ARGS(&psl))));
+        if (FAILED(poaRemoved->GetAt(i, IID_PPV_ARGS(&psl))))
+            continue;
 
-        WCHAR args[100];
-        psl->GetArguments(args, ARRAYSIZE(args));
+        WCHAR args[100] = {};
+        if (FAILED(psl->GetArguments(args, ARRAYSIZE(args))))
+            continue;
 
         const int offset = 6;
         if (_wcsnicmp(args, L"/Open ", offset) == 0)
@@ -163,13 +165,15 @@ HRESULT _Remove(IObjectArray* poaRemoved)
 void CreateJumpList()
 {
     CComPtr<ICustomDestinationList> pcdl;
-    ATLVERIFY(SUCCEEDED(pcdl.CoCreateInstance(CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER)));
+    if (FAILED(pcdl.CoCreateInstance(CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER)))
+        return;
 
     //pcdl->SetAppID(L"MiniExplorer.1");
 
     UINT cMinSlots;
     CComPtr<IObjectArray> poaRemoved;
-    ATLVERIFY(SUCCEEDED(pcdl->BeginList(&cMinSlots, IID_PPV_ARGS(&poaRemoved))));
+    if (FAILED(pcdl->BeginList(&cMinSlots, IID_PPV_ARGS(&poaRemoved))))
+        return;
     ATLVERIFY(SUCCEEDED(_Remove(poaRemoved)));
     ATLVERIFY(SUCCEEDED(_AddTasksToList(pcdl)));
     ATLVERIFY(SUCCEEDED(_AddFavoritesToList(pcdl)));

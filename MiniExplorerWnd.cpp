@@ -86,7 +86,6 @@ inline void SetWindowBlur(HWND hWnd, bool bEnabled)
 
 int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew);
 void AddMRU(CRegKey& reg, int id);
-HRESULT BrowseFolder(int id, CComPtr<IShellFolder> Child, std::wstring name, HICON hIcon, const MiniExplorerSettings& settings, _In_ int nShowCmd, RECT* pRect);
 bool OpenFavourite(PCUIDLIST_ABSOLUTE pidl);
 void OpenMRU(PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings);
 void CreateJumpList();
@@ -165,11 +164,12 @@ class CShellBrowser :
     END_COM_MAP()
 
 public:
-    void Init(HWND hWnd, int id, CComPtr<IShellFolder> pFolder)
+    void Init(HWND hWnd, int id, PCUIDLIST_ABSOLUTE pidl)
     {
         m_hWnd = hWnd;
         m_id = id;
-        m_pFolder = pFolder;
+        m_pidl.Free();
+        ATLVERIFY(SUCCEEDED(ClonePidl(pidl, &m_pidl)));
     }
 
     // IOleWindow
@@ -248,13 +248,10 @@ public:
 
                 if (wFlags & SBSP_RELATIVE)
                 {
-                    CComPtr<IShellFolder> pFolder;
-                    const HRESULT hr = m_pFolder->BindToObject(pidl, 0, IID_PPV_ARGS(&pFolder));
+                    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
+                    const HRESULT hr = CombinePidl(m_pidl, pidl, &spidl);
                     if (FAILED(hr))
                         return hr;
-
-                    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-                    ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(pFolder, &spidl)));
 
                     if (!OpenFavourite(spidl))
                         OpenMRU(spidl, settings);
@@ -351,7 +348,7 @@ public:
 private:
     HWND m_hWnd = NULL;
     int m_id = -1;
-    CComPtr<IShellFolder> m_pFolder;
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> m_pidl;
     IShellView* m_pShellView = nullptr; // Not ref counted to avoid a cycle, cleared when the view is destroyed
 };
 
@@ -401,7 +398,7 @@ private:
 void CMiniExplorerWnd::SetId(int id)
 {
     m_id = id;
-    static_cast<CShellBrowser*>(static_cast<IShellBrowser*>(m_pShellBrowser))->Init(m_hWnd, m_id, m_pShellFolder);
+    static_cast<CShellBrowser*>(static_cast<IShellBrowser*>(m_pShellBrowser))->Init(m_hWnd, m_id, m_pidl);
     UpdateFavouriteMenu();
 }
 
@@ -487,7 +484,7 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
     CComObject<CShellBrowser>* pCom;
     ATLVERIFY(SUCCEEDED(CComObject<CShellBrowser>::CreateInstance(&pCom)));
-    pCom->Init(m_hWnd, m_id, m_pShellFolder);
+    pCom->Init(m_hWnd, m_id, m_pidl);
     m_pShellBrowser = pCom;
 
     HWND hViewWnd = NULL;
@@ -600,10 +597,8 @@ void CMiniExplorerWnd::SaveSettings()
     CRegKey reg;
     ATLVERIFY(ERROR_SUCCESS == reg.Create(HKEY_CURRENT_USER, keyname.c_str()));
 
-    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-    ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, &spidl)));
-
-    ATLVERIFY(ERROR_SUCCESS == reg.SetBinaryValue(_T("pidl"), reinterpret_cast<BYTE*>(static_cast<PIDLIST_ABSOLUTE>(spidl)), ILGetSize(spidl)));
+    if (m_pidl != nullptr)
+        ATLVERIFY(ERROR_SUCCESS == reg.SetBinaryValue(_T("pidl"), reinterpret_cast<BYTE*>(static_cast<PIDLIST_ABSOLUTE>(m_pidl)), ILGetSize(m_pidl)));
 
     CRect rc;
     GetWindowRect(rc);
@@ -721,7 +716,11 @@ void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
             MakeMRU();
         }
         else
+        {
+            // Process any favourites removed from the jump list first, otherwise adding one of them again would be undone
+            CreateJumpList();
             MakeFavourite();
+        }
 
         CreateJumpList();
         break;
@@ -729,7 +728,7 @@ void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
     case SM_OPEN_IN_EXPLORER:
         {
             CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-            ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, &spidl)));
+            GetPidl(&spidl);
 
 #if 0
             CComHeapPtr<WCHAR> name;
@@ -768,7 +767,11 @@ void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
             }
 #else
             CComPtr<IWebBrowser2> pwb;
-            ATLVERIFY(SUCCEEDED(pwb.CoCreateInstance(CLSID_ShellBrowserWindow, nullptr, CLSCTX_LOCAL_SERVER)));
+            if (FAILED(pwb.CoCreateInstance(CLSID_ShellBrowserWindow, nullptr, CLSCTX_LOCAL_SERVER)))
+            {
+                MessageBox(_T("Unable to open Explorer."), GetWndCaption(), MB_ICONERROR | MB_OK);
+                break;
+            }
 
             ATLVERIFY(SUCCEEDED(CoAllowSetForegroundWindow(pwb, 0)));
 
@@ -785,7 +788,7 @@ void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
     case SM_OPEN_UP:
         {
             CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-            ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, &spidl)));
+            GetPidl(&spidl);
 
             if (ILRemoveLastID(spidl))
             {

@@ -10,6 +10,18 @@
 
 #include <set>
 
+inline HRESULT ClonePidl(PCUIDLIST_ABSOLUTE pidl, _Outptr_ PIDLIST_ABSOLUTE* ppidl)
+{
+    *ppidl = ILCloneFull(pidl);
+    return *ppidl != nullptr ? S_OK : E_OUTOFMEMORY;
+}
+
+inline HRESULT CombinePidl(PCIDLIST_ABSOLUTE pidlParent, PCUIDLIST_RELATIVE pidlChild, _Outptr_ PIDLIST_ABSOLUTE* ppidl)
+{
+    *ppidl = ILCombine(pidlParent, pidlChild);
+    return *ppidl != nullptr ? S_OK : E_OUTOFMEMORY;
+}
+
 template <class T>
 class Registered
 {
@@ -53,12 +65,19 @@ public:
         return _T("Mini Explorer");
     }
 
-    CMiniExplorerWnd(int id, CComPtr<IShellFolder> pShellFolder)
+    CMiniExplorerWnd(int id, CComPtr<IShellFolder> pShellFolder, PCUIDLIST_ABSOLUTE pidl)
         : Registered<CMiniExplorerWnd>(this)
         , m_id(id), m_pShellFolder(pShellFolder)
         , m_dwCookie(0)
     {
         ATLVERIFY(m_pShellFolder != nullptr);
+        ATLVERIFY(SUCCEEDED(ClonePidl(pidl, &m_pidl)));
+    }
+
+    ~CMiniExplorerWnd()
+    {
+        if (m_hIcon != NULL)
+            DestroyIcon(m_hIcon);
     }
 
     BEGIN_MSG_MAP(CMiniExplorerWnd)
@@ -84,7 +103,16 @@ public:
 
     void GetPidl(_Outptr_ PIDLIST_ABSOLUTE* ppidl) const
     {
-        ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, ppidl)));
+        ATLVERIFY(SUCCEEDED(ClonePidl(m_pidl, ppidl)));
+    }
+
+    // Takes ownership of the icon
+    void SetFolderIcon(HICON hIcon)
+    {
+        SetIcon(hIcon);
+        if (m_hIcon != NULL)
+            DestroyIcon(m_hIcon);
+        m_hIcon = hIcon;
     }
 
     HRESULT GetCreateResult() const
@@ -121,7 +149,9 @@ private:
 
     int m_id;
     HRESULT m_hrCreate = E_FAIL;    // S_OK once OnCreate has succeeded
+    HICON m_hIcon = NULL;
     CComPtr<IShellFolder> m_pShellFolder;
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> m_pidl;    // What the folder was opened with, as not all folders can return their own
     CComPtr<IShellView> m_pShellView;
 
 #ifdef USE_EXPLORER_BROWSER
