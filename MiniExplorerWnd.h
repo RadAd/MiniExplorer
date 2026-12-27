@@ -77,7 +77,9 @@ public:
         return m_id;
     }
 
-    void SetId(int id);
+    // Save the folder as a favourite or in the MRU, and use that entry for this window
+    void MakeFavourite();
+    void MakeMRU();
 
     void GetPidl(_Outptr_ PIDLIST_ABSOLUTE* ppidl) const
     {
@@ -102,6 +104,9 @@ public:
     }
 
 private:
+    void SetId(int id);
+    void UpdateFavouriteMenu();
+
     int OnCreate(LPCREATESTRUCT lpCreateStruct);
     void OnDestroy();
     void OnSize(UINT nType, CSize size);

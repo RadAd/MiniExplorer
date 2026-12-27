@@ -85,6 +85,7 @@ inline void SetWindowBlur(HWND hWnd, bool bEnabled)
 #define SM_OPEN_UP 1235
 
 int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew);
+void AddMRU(CRegKey& reg, int id);
 HRESULT BrowseFolder(int id, CComPtr<IShellFolder> Child, std::wstring name, HICON hIcon, const MiniExplorerSettings& settings, _In_ int nShowCmd, RECT* pRect);
 bool OpenFavourite(PCUIDLIST_ABSOLUTE pidl);
 void OpenMRU(PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings);
@@ -401,8 +402,53 @@ void CMiniExplorerWnd::SetId(int id)
 {
     m_id = id;
     static_cast<CShellBrowser*>(static_cast<IShellBrowser*>(m_pShellBrowser))->Init(m_hWnd, m_id, m_pShellFolder);
+    UpdateFavouriteMenu();
 }
 
+void CMiniExplorerWnd::UpdateFavouriteMenu()
+{
+    CMenuHandle hMenu = GetSystemMenu(FALSE);
+    if (hMenu)
+        hMenu.CheckMenuItem(SM_FAVOURITE, MF_BYCOMMAND | (GetId() >= 0 ? MF_CHECKED : MF_UNCHECKED));
+}
+
+// Find the entry for the folder, creating it if there isn't one so that the id can't be given to another folder
+static int FindOrCreate(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl)
+{
+    bool isnew = false;
+    const int id = Find(reg, pidl, isnew);
+    if (isnew)
+    {
+        CRegKey regwnd;
+        ATLVERIFY(ERROR_SUCCESS == regwnd.Create(reg, Format(_T("%d"), id).c_str()));
+        ATLVERIFY(ERROR_SUCCESS == regwnd.SetBinaryValue(_T("pidl"), reinterpret_cast<const BYTE*>(pidl), ILGetSize(pidl)));
+    }
+    return id;
+}
+
+void CMiniExplorerWnd::MakeFavourite()
+{
+    CRegKey reg;
+    reg.Create(HKEY_CURRENT_USER, _T("Software\\RadSoft\\MiniExplorer\\Windows"));
+
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
+    GetPidl(&spidl);
+
+    SetId(FindOrCreate(reg, spidl));
+}
+
+void CMiniExplorerWnd::MakeMRU()
+{
+    CRegKey reg;
+    reg.Create(HKEY_CURRENT_USER, _T("Software\\RadSoft\\MiniExplorer\\MRU"));
+
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
+    GetPidl(&spidl);
+
+    const int id = FindOrCreate(reg, spidl);
+    SetId(-id);
+    AddMRU(reg, id);
+}
 
 int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 {
@@ -538,7 +584,7 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         hMenu.AppendMenu(MF_STRING, SM_OPEN_IN_EXPLORER, _T("Open in Explorer..."));
         hMenu.AppendMenu(MF_STRING, SM_OPEN_UP, _T("Up..."));
 
-        hMenu.CheckMenuItem(SM_FAVOURITE, MF_BYCOMMAND | (GetId() >= 0 ? MF_CHECKED : MF_UNCHECKED));
+        UpdateFavouriteMenu();
     }
 
     m_hrCreate = S_OK;
@@ -649,49 +695,12 @@ void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
                 reg.DeleteSubKey(Format(_T("%d"), m_id).c_str());
             }
 
-            CRegKey reg;
-            reg.Create(HKEY_CURRENT_USER, _T("Software\\RadSoft\\MiniExplorer\\MRU"));
-            
-            CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-            GetPidl(&spidl);
-
-            bool isnew = false;
-            const int id = Find(reg, spidl, isnew);
-
-            SetId(-id);
-
-            if (isnew)
-            {
-                CRegKey regwnd;
-                ATLVERIFY(ERROR_SUCCESS == regwnd.Create(reg, Format(_T("%d"), id).c_str()));
-                ATLVERIFY(ERROR_SUCCESS == regwnd.SetBinaryValue(_T("pidl"), reinterpret_cast<BYTE*>(static_cast<PIDLIST_ABSOLUTE>(spidl)), ILGetSize(spidl)));
-            }
+            MakeMRU();
         }
         else
-        {
-            CRegKey reg;
-            reg.Create(HKEY_CURRENT_USER, _T("Software\\RadSoft\\MiniExplorer\\Windows"));
+            MakeFavourite();
 
-            CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-            GetPidl(&spidl);
-
-            bool isnew = false;
-            const int id = Find(reg, spidl, isnew);
-            ATLASSERT(isnew);
-
-            SetId(id);
-
-            CRegKey regwnd;
-            ATLVERIFY(ERROR_SUCCESS == regwnd.Create(reg, Format(_T("%d"), m_id).c_str()));
-            ATLVERIFY(ERROR_SUCCESS == regwnd.SetBinaryValue(_T("pidl"), reinterpret_cast<BYTE*>(static_cast<PIDLIST_ABSOLUTE>(spidl)), ILGetSize(spidl)));
-        }
-
-        {
-            CreateJumpList();
-            CMenuHandle hMenu = GetSystemMenu(FALSE);
-            if (hMenu)
-                hMenu.CheckMenuItem(SM_FAVOURITE, MF_BYCOMMAND | (GetId() >= 0 ? MF_CHECKED : MF_UNCHECKED));
-        }
+        CreateJumpList();
         break;
 
     case SM_OPEN_IN_EXPLORER:

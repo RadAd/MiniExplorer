@@ -11,7 +11,6 @@
 #include "MiniExplorerWnd.h"
 #include "Format.h"
 
-int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew);
 CMiniExplorerWnd* GetMiniExplorer(int id);
 bool ParseId(_In_z_ LPCTSTR str, int& id);
 
@@ -155,18 +154,7 @@ HRESULT _Remove(IObjectArray* poaRemoved)
 
             CMiniExplorerWnd* wnd = GetMiniExplorer(id);
             if (wnd != nullptr)
-            {
-                CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-                wnd->GetPidl(&spidl);
-
-                CRegKey regmru;
-                regmru.Create(HKEY_CURRENT_USER, _T("Software\\RadSoft\\MiniExplorer\\MRU"));
-
-                bool isnew = false;
-                const int newid = Find(regmru, spidl, isnew);
-
-                wnd->SetId(-newid);
-            }
+                wnd->MakeMRU();
 
             reg.RecurseDeleteKey(args + offset);
         }

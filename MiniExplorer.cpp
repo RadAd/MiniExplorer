@@ -109,7 +109,8 @@ int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew)
     return newid;
 }
 
-int AddMRU(CRegKey& reg, int id)
+// Move id to the front of the MRU, removing the oldest entries when it is full
+void AddMRU(CRegKey& reg, int id)
 {
     std::vector<unsigned char> mru;
     ULONG bytes = 0;
@@ -118,17 +119,22 @@ int AddMRU(CRegKey& reg, int id)
     reg.QueryBinaryValue(_T("mru"), mru.data(), &bytes);
 
     mru.erase(std::remove(mru.begin(), mru.end(), id), mru.end());
-    const int maxsize = 20;
-    if (mru.size() >= maxsize)
+    const size_t maxsize = 20;
+    for (size_t i = mru.size(); i > 0 && mru.size() >= maxsize; --i)
     {
-        id = mru.back();
-        mru.erase(mru.begin() + maxsize - 1, mru.end());
+        const int oldid = mru[i - 1];
+        // An open window still uses its entry, so the MRU may be over size until it is closed
+        if (GetMiniExplorer(-oldid) == nullptr)
+        {
+            // Delete the settings so they aren't picked up when the id is reused
+            reg.RecurseDeleteKey(std::to_wstring(oldid).c_str());
+            mru.erase(mru.begin() + (i - 1));
+        }
     }
-    mru.insert(mru.begin(), id);
+    if (id <= UCHAR_MAX)
+        mru.insert(mru.begin(), static_cast<unsigned char>(id));
 
     reg.SetBinaryValue(_T("mru"), mru.data(), (ULONG) mru.size() * sizeof(unsigned char));
-
-    return id;
 }
 
 int DelMRU(CRegKey& reg, int id)
@@ -295,7 +301,7 @@ bool AddMiniExplorer(_In_ int nShowCmd)
             const int id = Find(reg, spidl, isnew);
 
             if (wnd != nullptr)
-                wnd->SetId(id);
+                wnd->MakeFavourite();
             else if (isnew)
             {
                 const std::wstring name = std::to_wstring(id);
@@ -381,7 +387,8 @@ void OpenMRU(PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings)
         }
 
         bool isnew = false;
-        const int id = AddMRU(reg, Find(reg, pidl, isnew));
+        const int id = Find(reg, pidl, isnew);
+        AddMRU(reg, id);
 
         if (isnew)
         {
