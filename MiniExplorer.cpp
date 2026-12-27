@@ -646,6 +646,7 @@ public:
     }
 
     BEGIN_MSG_MAP(CMainWnd)
+        MSG_WM_CLOSE(OnClose)
         MSG_WM_COPYDATA(OnCopyData)
         MESSAGE_HANDLER_EX(WM_PROCESS_COMMANDS, OnProcessCommands)
     END_MSG_MAP()
@@ -656,6 +657,27 @@ public:
     }
 
 private:
+    // Bring the top explorer window to the front
+    static void ActivateMiniExplorer()
+    {
+        for (HWND hWnd = ::GetTopWindow(NULL); hWnd != NULL; hWnd = ::GetWindow(hWnd, GW_HWNDNEXT))
+        {
+            for (CMiniExplorerWnd* wnd : Registered<CMiniExplorerWnd>::get())
+            {
+                if (*wnd == hWnd)
+                {
+                    BringToFront(hWnd);
+                    return;
+                }
+            }
+        }
+    }
+
+    void OnClose()
+    {
+        // This window is hidden and owns the explorer windows, so closing it would close all of them
+    }
+
     BOOL OnCopyData(CWindow wnd, PCOPYDATASTRUCT pCopyDataStruct)
     {
         // This can come from any process so check it is valid
@@ -690,6 +712,11 @@ private:
             const std::wstring cmdline = m_commands.front();
             m_commands.pop_front();
             ::ParseCommandLine(cmdline.c_str(), SW_SHOW);
+
+            // OnCopyData made this window the foreground window, but it is hidden so don't leave it there
+            if (GetForegroundWindow() == m_hWnd)
+                ActivateMiniExplorer();
+
             _pAtlModule->Unlock();
         }
         return 0;
@@ -730,7 +757,9 @@ public:
             GetWindowThreadProcessId(hWnd, &pid);
             AllowSetForegroundWindow(pid);
 
-            if (SendMessage(hWnd, WM_COPYDATA, NULL, (LPARAM) &cds))
+            // Don't wait forever for an instance that isn't responding
+            DWORD_PTR accepted = FALSE;
+            if (SendMessageTimeout(hWnd, WM_COPYDATA, NULL, (LPARAM) &cds, SMTO_ABORTIFHUNG, 5000, &accepted) && accepted)
                 return S_FALSE;
         }
 

@@ -156,9 +156,9 @@ MiniExplorerSettings GetSettings(IShellView* pShellView)
         {
             ATLVERIFY(SUCCEEDED(pFolderView2->GetViewModeAndIconSize(&settings.ViewMode, &settings.iIconSize)));
 
-            DWORD FolderFlags;
-            ATLVERIFY(SUCCEEDED(pFolderView2->GetCurrentFolderFlags(&FolderFlags)));
-            settings.flags = static_cast<FOLDERFLAGS>(FolderFlags);
+            DWORD FolderFlags = FWF_NONE;
+            if (SUCCEEDED(pFolderView2->GetCurrentFolderFlags(&FolderFlags)))
+                settings.flags = static_cast<FOLDERFLAGS>(FolderFlags);
         }
 #if 0
         else if (pFolderView)

@@ -122,6 +122,12 @@ HRESULT _AddFavoritesToList(ICustomDestinationList* pcdl)
         }
     }
 
+    // An empty category isn't allowed
+    UINT count = 0;
+    ATLENSURE_RETURN(SUCCEEDED(poc->GetCount(&count)));
+    if (count == 0)
+        return S_OK;
+
     ATLENSURE_RETURN(SUCCEEDED(pcdl->AppendCategory(L"Favorites", poc)));
     return S_OK;
 }
