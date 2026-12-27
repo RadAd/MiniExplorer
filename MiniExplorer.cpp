@@ -60,13 +60,53 @@ CMiniExplorerWnd* GetMiniExplorer(int id)
     return nullptr;
 }
 
+// Read the pidl of a registry entry, returns false if it is missing or corrupt
+bool QueryPidl(CRegKey& reg, CComHeapPtr<ITEMIDLIST_ABSOLUTE>& spidl)
+{
+    ULONG bytes = 0;
+    if (reg.QueryBinaryValue(_T("pidl"), nullptr, &bytes) != ERROR_SUCCESS || bytes == 0)
+        return false;
+
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> value;
+    if (!value.AllocateBytes(bytes))
+        return false;
+    if (reg.QueryBinaryValue(_T("pidl"), value, &bytes) != ERROR_SUCCESS)
+        return false;
+    if (!IDListContainerIsConsistent(value, bytes))
+        return false;
+
+    spidl.Free();
+    spidl.Attach(value.Detach());
+    return true;
+}
+
+bool IsSameFolder(PCUIDLIST_ABSOLUTE pidl1, PCUIDLIST_ABSOLUTE pidl2)
+{
+    if (pidl1 == nullptr || pidl2 == nullptr)
+        return false;
+    if (ILIsEqual(pidl1, pidl2))
+        return true;
+
+    // The virtual desktop has the same path as the desktop directory but different contents
+    if (ILIsEmpty(pidl1) || ILIsEmpty(pidl2))
+        return false;
+
+    // A folder can be in more than one place in the shell namespace, ie under the user's files and under the drive.
+    // These don't compare as equal so also check the path.
+    CComHeapPtr<wchar_t> path1;
+    CComHeapPtr<wchar_t> path2;
+    return SUCCEEDED(SHGetNameFromIDList(pidl1, SIGDN_FILESYSPATH, &path1))
+        && SUCCEEDED(SHGetNameFromIDList(pidl2, SIGDN_FILESYSPATH, &path2))
+        && CompareStringOrdinal(path1, -1, path2, -1, TRUE) == CSTR_EQUAL;
+}
+
 CMiniExplorerWnd* GetMiniExplorer(PCUIDLIST_ABSOLUTE pidl)
 {
     for (CMiniExplorerWnd* wnd : Registered<CMiniExplorerWnd>::get())
     {
         CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
         wnd->GetPidl(&spidl);
-        if (ILIsEqual(spidl, pidl))
+        if (IsSameFolder(spidl, pidl))
             return wnd;
     }
     return nullptr;
@@ -91,16 +131,8 @@ int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew)
         childreg.Open(reg, name);
 
         CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-        ULONG bytes = 0;
-        childreg.QueryBinaryValue(_T("pidl"), nullptr, &bytes);
-        if (ILGetSize(pidl) == bytes)
-        {
-            spidl.AllocateBytes(bytes);
-            childreg.QueryBinaryValue(_T("pidl"), spidl, &bytes);
-
-            if (ILIsEqual(pidl, spidl))
-                return id;
-        }
+        if (QueryPidl(childreg, spidl) && IsSameFolder(pidl, spidl))
+            return id;
     }
     isnew = true;
     int newid = 1;
@@ -233,6 +265,37 @@ HRESULT BrowseFolder(int id, PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings
 #endif
 }
 
+// Make sure a saved position can still be seen, ie if a monitor has been removed
+void FixPosition(CRect& rc)
+{
+    if (rc.left == CW_USEDEFAULT)
+        return;
+
+    // Previously the position of a minimized window could be saved, which has no useful size
+    if (rc.IsRectEmpty() || (rc.left <= -32000 && rc.top <= -32000))
+    {
+        rc = CMiniExplorerWnd::rcDefault;
+        return;
+    }
+
+    // Enough of the caption needs to be visible to be able to move the window
+    const CRect caption(rc.left, rc.top, rc.right, rc.top + GetSystemMetrics(SM_CYCAPTION));
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfo(MonitorFromRect(caption, MONITOR_DEFAULTTONEAREST), &mi))
+        return;
+
+    const CRect work(mi.rcWork);
+    CRect visible;
+    visible.IntersectRect(caption, work);
+    if (!visible.IsRectEmpty() && visible.Width() >= min(100, rc.Width()))
+        return;
+
+    const CSize size(min(rc.Width(), work.Width()), min(rc.Height(), work.Height()));
+    const CPoint pos(max(work.left, min(rc.left, work.right - size.cx)), max(work.top, min(rc.top, work.bottom - size.cy)));
+    rc = CRect(pos, size);
+}
+
 bool OpenMiniExplorer(CRegKey& regParent, LPCTSTR lpszKeyName, const int id, const int nShowCmd)
 {
     ATLVERIFY(GetMiniExplorer(id) == nullptr);
@@ -249,6 +312,7 @@ bool OpenMiniExplorer(CRegKey& regParent, LPCTSTR lpszKeyName, const int id, con
     rc.left = QueryDWORDValue(childreg, _T("left"), rc.left);
     rc.bottom = QueryDWORDValue(childreg, _T("bottom"), rc.bottom);
     rc.right = QueryDWORDValue(childreg, _T("right"), rc.right);
+    FixPosition(rc);
 
     MiniExplorerSettings settings = {};
     settings.ViewMode = FVM_AUTO;
@@ -259,12 +323,7 @@ bool OpenMiniExplorer(CRegKey& regParent, LPCTSTR lpszKeyName, const int id, con
     settings.iIconSize = static_cast<int>(QueryDWORDValue(childreg, _T("iconsize"), settings.iIconSize));
 
     CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-    ULONG bytes = 0;
-    childreg.QueryBinaryValue(_T("pidl"), nullptr, &bytes);
-    spidl.AllocateBytes(bytes);
-    childreg.QueryBinaryValue(_T("pidl"), spidl, &bytes);
-
-    if (bytes == 0)
+    if (!QueryPidl(childreg, spidl))
     {
         childreg.Close();
         regParent.RecurseDeleteKey(lpszKeyName);
@@ -490,19 +549,24 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
         CRegKey reg;
         reg.Create(HKEY_CURRENT_USER, _T("Software\\RadSoft\\MiniExplorer\\Windows"));
 
-        TCHAR name[1024];
+        // Get all the names first as OpenMiniExplorer can delete a key, which would upset the enumeration
+        std::vector<std::wstring> names;
+        TCHAR szName[1024];
         DWORD szname = 0;
         DWORD index = 0;
-        while (szname = ARRAYSIZE(name), ERROR_SUCCESS == reg.EnumKey(index++, name, &szname))
+        while (szname = ARRAYSIZE(szName), ERROR_SUCCESS == reg.EnumKey(index++, szName, &szname))
+            names.push_back(szName);
+
+        for (const std::wstring& name : names)
         {
             int id = 0;
-            if (!ParseId(name, id))
+            if (!ParseId(name.c_str(), id))
                 continue;
 
             CMiniExplorerWnd* wnd = GetMiniExplorer(id);
 
             if (wnd == nullptr)
-                OpenMiniExplorer(reg, name, id, nShowCmd);
+                OpenMiniExplorer(reg, name.c_str(), id, nShowCmd);
         }
 
         if (Registered<CMiniExplorerWnd>::get().empty())
@@ -576,6 +640,12 @@ public:
             cds.dwData = CD_COMMAND_LINE;
             cds.lpData = GetCommandLine();
             cds.cbData = (DWORD) (_tcslen(GetCommandLine()) + 1) * sizeof(TCHAR);
+
+            // This process was started by the user so can pass on the right to bring a window to the front
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hWnd, &pid);
+            AllowSetForegroundWindow(pid);
+
             hWnd.SendMessage(WM_COPYDATA, NULL, (LPARAM) &cds);
             return S_FALSE;
         }

@@ -64,6 +64,7 @@ public:
     BEGIN_MSG_MAP(CMiniExplorerWnd)
         MSG_WM_CREATE(OnCreate)
         MSG_WM_DESTROY(OnDestroy)
+        MSG_WM_ENDSESSION(OnEndSession)
         MSG_WM_SIZE(OnSize)
         MSG_WM_ENTERSIZEMOVE(OnEnterSizeMove)
         MSG_WM_EXITSIZEMOVE(OnExitSizeMove)
@@ -106,9 +107,11 @@ public:
 private:
     void SetId(int id);
     void UpdateFavouriteMenu();
+    void SaveSettings();
 
     int OnCreate(LPCREATESTRUCT lpCreateStruct);
     void OnDestroy();
+    void OnEndSession(BOOL bEnding, UINT uLogOff);
     void OnSize(UINT nType, CSize size);
     void OnEnterSizeMove();
     void OnExitSizeMove();

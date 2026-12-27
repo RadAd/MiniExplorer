@@ -13,6 +13,7 @@
 
 CMiniExplorerWnd* GetMiniExplorer(int id);
 bool ParseId(_In_z_ LPCTSTR str, int& id);
+bool QueryPidl(CRegKey& reg, CComHeapPtr<ITEMIDLIST_ABSOLUTE>& spidl);
 
 HRESULT _CreateShellLink(PCWSTR pszArguments, PCWSTR pszTitle, PCWSTR pszIconLocation, int iIcon, IShellLink** ppsl)
 {
@@ -107,11 +108,7 @@ HRESULT _AddFavoritesToList(ICustomDestinationList* pcdl)
                 childreg.Open(reg, name);
 
                 CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-                ULONG bytes = 0;
-                childreg.QueryBinaryValue(_T("pidl"), nullptr, &bytes);
-                if (bytes == 0 || !spidl.AllocateBytes(bytes))
-                    continue;
-                if (childreg.QueryBinaryValue(_T("pidl"), spidl, &bytes) != ERROR_SUCCESS)
+                if (!QueryPidl(childreg, spidl))
                     continue;
 
                 CComHeapPtr<wchar_t> folder_name;

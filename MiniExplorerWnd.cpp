@@ -591,6 +591,57 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
     return 0;
 }
 
+void CMiniExplorerWnd::SaveSettings()
+{
+    const std::wstring keyname = m_id >= 0
+        ? Format(_T("Software\\RadSoft\\MiniExplorer\\Windows\\%d"), m_id)
+        : Format(_T("Software\\RadSoft\\MiniExplorer\\MRU\\%d"), -m_id);
+
+    CRegKey reg;
+    ATLVERIFY(ERROR_SUCCESS == reg.Create(HKEY_CURRENT_USER, keyname.c_str()));
+
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
+    ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, &spidl)));
+
+    ATLVERIFY(ERROR_SUCCESS == reg.SetBinaryValue(_T("pidl"), reinterpret_cast<BYTE*>(static_cast<PIDLIST_ABSOLUTE>(spidl)), ILGetSize(spidl)));
+
+    CRect rc;
+    GetWindowRect(rc);
+    if (IsIconic() || IsZoomed())
+    {
+        // Save the restored position, which is relative to the work area
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (GetWindowPlacement(&wp) && GetMonitorInfo(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &mi))
+        {
+            rc = wp.rcNormalPosition;
+            rc.OffsetRect(mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+        }
+    }
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("top"), rc.top));
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("left"), rc.left));
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("bottom"), rc.bottom));
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("right"), rc.right));
+
+    m_pShellView->SaveViewState();
+
+    const MiniExplorerSettings settings = GetSettings(m_pShellView);
+
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("view"), settings.ViewMode));
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("flags"), settings.flags));
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("iconsize"), settings.iIconSize));
+}
+
+void CMiniExplorerWnd::OnEndSession(BOOL bEnding, UINT uLogOff)
+{
+    TRACE(__FUNCTIONW__ _T(" \n"));
+    // Windows ends the process without destroying the window
+    if (bEnding && SUCCEEDED(m_hrCreate))
+        SaveSettings();
+}
+
 void CMiniExplorerWnd::OnDestroy()
 {
     TRACE(__FUNCTIONW__ _T(" \n"));
@@ -606,35 +657,7 @@ void CMiniExplorerWnd::OnDestroy()
 
     ATLVERIFY(SUCCEEDED(AtlUnadvise(viewDisp, __uuidof(DShellFolderViewEvents), m_dwCookie)));
 
-    if (true)
-    {
-        const std::wstring keyname = m_id >= 0
-            ? Format(_T("Software\\RadSoft\\MiniExplorer\\Windows\\%d"), m_id)
-            : Format(_T("Software\\RadSoft\\MiniExplorer\\MRU\\%d"), -m_id);
-
-        CRegKey reg;
-        ATLVERIFY(ERROR_SUCCESS == reg.Create(HKEY_CURRENT_USER, keyname.c_str()));
-
-        CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-        ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, &spidl)));
-
-        ATLVERIFY(ERROR_SUCCESS == reg.SetBinaryValue(_T("pidl"), reinterpret_cast<BYTE*>(static_cast<PIDLIST_ABSOLUTE>(spidl)), ILGetSize(spidl)));
-
-        CRect rc;
-        GetWindowRect(rc);
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("top"), rc.top));
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("left"), rc.left));
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("bottom"), rc.bottom));
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("right"), rc.right));
-
-        m_pShellView->SaveViewState();
-
-        const MiniExplorerSettings settings = GetSettings(m_pShellView);
-
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("view"), settings.ViewMode));
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("flags"), settings.flags));
-        ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("iconsize"), settings.iIconSize));
-    }
+    SaveSettings();
 
 #ifdef USE_EXPLORER_BROWSER
     ATLVERIFY(SUCCEEDED(m_pExplorerBrowser->Destroy()));
