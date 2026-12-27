@@ -34,6 +34,22 @@ DWORD QueryDWORDValue(CRegKey& reg, _In_opt_z_ LPCTSTR pszValueName, DWORD def)
     return def;
 }
 
+// Ids come from the command line, registry key names and jump list arguments so may not be valid
+bool ParseId(_In_z_ LPCTSTR str, int& id)
+{
+    if (!_istdigit(str[0]))
+        return false;
+
+    LPTSTR end = nullptr;
+    errno = 0;
+    const long value = _tcstol(str, &end, 10);
+    if (errno == ERANGE || *end != _T('\0'))
+        return false;
+
+    id = value;
+    return true;
+}
+
 CMiniExplorerWnd* GetMiniExplorer(int id)
 {
     for (CMiniExplorerWnd* wnd : Registered<CMiniExplorerWnd>::get())
@@ -66,11 +82,13 @@ int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew)
     DWORD index = 0;
     while (szname = ARRAYSIZE(name), ERROR_SUCCESS == reg.EnumKey(index++, name, &szname))
     {
+        int id = 0;
+        if (!ParseId(name, id))
+            continue;
+        used.insert(id);
+
         CRegKey childreg;
         childreg.Open(reg, name);
-
-        const int id = std::stoi(name);
-        used.insert(id);
 
         CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
         ULONG bytes = 0;
@@ -81,7 +99,7 @@ int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew)
             childreg.QueryBinaryValue(_T("pidl"), spidl, &bytes);
 
             if (ILIsEqual(pidl, spidl))
-                return std::stoi(name);
+                return id;
         }
     }
     isnew = true;
@@ -132,27 +150,60 @@ HRESULT BrowseFolder(int id, CComPtr<IShellFolder> pShellFolder, std::wstring na
 {
     CMiniExplorerWnd* mainwnd = new CMiniExplorerWnd(id, pShellFolder);
     if (!mainwnd->Create(s_MainWnd, pRect, (name + L" - " + CMiniExplorerWnd::GetWndCaption()).c_str(), 0, 0, 0U, const_cast<MiniExplorerSettings*>(&settings)))
-        return AtlHresultFromWin32(GetLastError());
+    {
+        const HRESULT hr = mainwnd->GetCreateResult();
+        delete mainwnd; // OnFinalMessage only deletes windows that were successfully created
+        return hr;
+    }
     mainwnd->SetIcon(hIcon);
     mainwnd->ShowWindow(nShowCmd);
     return S_OK;
+}
+
+HRESULT BindToFolder(PCUIDLIST_ABSOLUTE pidl, _COM_Outptr_ IShellFolder** ppFolder)
+{
+    *ppFolder = nullptr;
+
+    CComPtr<IShellFolder> pShellFolder;
+    HRESULT hr = SHGetDesktopFolder(&pShellFolder);
+    if (FAILED(hr))
+        return hr;
+
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
+    hr = SHGetIDListFromObject(pShellFolder, &spidl);
+    if (FAILED(hr))
+        return hr;
+
+    if (ILIsEqual(pidl, spidl))
+        return pShellFolder.CopyTo(ppFolder);
+    else
+        return pShellFolder->BindToObject(pidl, 0, IID_PPV_ARGS(ppFolder));
+}
+
+void ShowOpenError(PCUIDLIST_ABSOLUTE pidl, HRESULT hr)
+{
+    // The shell has already reported the error to the user
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        return;
+
+    CComHeapPtr<wchar_t> name;
+    std::wstring msg = L"Unable to open folder.";
+    if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEEDITING, &name)))
+        msg = msg + L"\n" + static_cast<wchar_t*>(name);
+    MessageBox(NULL, msg.c_str(), CMiniExplorerWnd::GetWndCaption(), MB_ICONERROR | MB_OK);
 }
 
 HRESULT BrowseFolder(int id, PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings, _In_ int nShowCmd, RECT* pRect)
 {
     ATLASSERT(pidl != nullptr);
 
-    CComPtr<IShellFolder> pShellFolder;
-    ATLVERIFY(SUCCEEDED(SHGetDesktopFolder(&pShellFolder)));
-
-    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-    ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(pShellFolder, &spidl)));
-
     CComPtr<IShellFolder> pFolder;
-    if (ILIsEqual(pidl, spidl))
-        pFolder = pShellFolder;
-    else
-        ATLVERIFY(SUCCEEDED(pShellFolder->BindToObject(pidl, 0, IID_PPV_ARGS(&pFolder))));
+    HRESULT hr = BindToFolder(pidl, &pFolder);
+    if (FAILED(hr))
+    {
+        ShowOpenError(pidl, hr);
+        return hr;
+    }
 
 #if 0
     CComHeapPtr<wchar_t> folder_name;
@@ -165,7 +216,14 @@ HRESULT BrowseFolder(int id, PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings
     SHFILEINFO sfi = {};
     SHGetFileInfo(reinterpret_cast<LPCTSTR>(pidl), 0, &sfi, sizeof(sfi), SHGFI_PIDL | SHGFI_DISPLAYNAME | SHGFI_ICON);
 
-    return BrowseFolder(id, pFolder, sfi.szDisplayName, sfi.hIcon, settings, nShowCmd, pRect);
+    hr = BrowseFolder(id, pFolder, sfi.szDisplayName, sfi.hIcon, settings, nShowCmd, pRect);
+    if (FAILED(hr))
+    {
+        if (sfi.hIcon != NULL)
+            DestroyIcon(sfi.hIcon);
+        ShowOpenError(pidl, hr);
+    }
+    return hr;
 #endif
 }
 
@@ -208,8 +266,7 @@ bool OpenMiniExplorer(CRegKey& regParent, LPCTSTR lpszKeyName, const int id, con
     }
     else
     {
-        ATLVERIFY(SUCCEEDED(BrowseFolder(id, spidl, settings, nShowCmd, &rc)));
-        return true;
+        return SUCCEEDED(BrowseFolder(id, spidl, settings, nShowCmd, &rc));
     }
 }
 
@@ -251,7 +308,11 @@ bool AddMiniExplorer(_In_ int nShowCmd)
                 MiniExplorerSettings settings = {};
                 settings.ViewMode = FVM_AUTO;
                 settings.flags = FWF_NONE;
-                ATLVERIFY(SUCCEEDED(BrowseFolder(id, spidl, settings, nShowCmd, nullptr)));
+                if (FAILED(BrowseFolder(id, spidl, settings, nShowCmd, nullptr)))
+                {
+                    regChild.Close();
+                    reg.RecurseDeleteKey(name.c_str());
+                }
             }
             else
             {
@@ -287,7 +348,9 @@ bool OpenFavourite(PCUIDLIST_ABSOLUTE pidl)
     else
     {
         std::wstring name = std::to_wstring(id);
-        return OpenMiniExplorer(reg, name.c_str(), id, SW_SHOW);
+        // It is a favourite even if it failed to open, so don't let the caller try again as an MRU
+        OpenMiniExplorer(reg, name.c_str(), id, SW_SHOW);
+        return true;
     }
 }
 
@@ -308,6 +371,15 @@ void OpenMRU(PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings)
     }
     else
     {
+        // Check it is a folder that can be opened before changing the MRU
+        CComPtr<IShellFolder> pFolder;
+        const HRESULT hr = BindToFolder(pidl, &pFolder);
+        if (FAILED(hr))
+        {
+            ShowOpenError(pidl, hr);
+            return;
+        }
+
         bool isnew = false;
         const int id = AddMRU(reg, Find(reg, pidl, isnew));
 
@@ -316,7 +388,7 @@ void OpenMRU(PCUIDLIST_ABSOLUTE pidl, const MiniExplorerSettings& settings)
             CRegKey regwnd;
             ATLVERIFY(ERROR_SUCCESS == regwnd.Create(HKEY_CURRENT_USER, Format(_T("Software\\RadSoft\\MiniExplorer\\MRU\\%d"), id).c_str()));
             ATLVERIFY(ERROR_SUCCESS == regwnd.SetBinaryValue(_T("pidl"), reinterpret_cast<const BYTE*>(pidl), ILGetSize(pidl)));
-            ATLVERIFY(SUCCEEDED(BrowseFolder(-id, pidl, settings, SW_SHOW, nullptr)));
+            BrowseFolder(-id, pidl, settings, SW_SHOW, nullptr);
         }
         else
         {
@@ -344,7 +416,12 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
     {
         CreateJumpList();
 
-        const int id = std::stoi(argv[2]);
+        int id = 0;
+        if (!ParseId(argv[2], id))
+        {
+            MessageBox(NULL, _T("No entry."), CMiniExplorerWnd::GetWndCaption(), MB_ICONERROR | MB_OK);
+            return false;
+        }
 
         CMiniExplorerWnd* wnd = GetMiniExplorer(id);
 
@@ -370,8 +447,8 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
         // Fix name - if you entered the trailing slash followed by a quote
         // it gets interpreted as just a quote ie '"C:\"' becomes 'C:"'
         // If that happens we just remove the trailing quote
-        size_t len = wcslen(directory);
-        if (directory[len - 1] == _T('"'))
+        const size_t len = wcslen(directory);
+        if (len > 0 && directory[len - 1] == _T('"'))
             directory[len - 1] = _T('\0');
 
         CComPtr<IShellFolder> pShellFolder;
@@ -379,7 +456,8 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
 
         CComQIPtr<IBindCtx> pBindCtx(pShellFolder);
         CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
-        ATLVERIFY(SUCCEEDED(pShellFolder->ParseDisplayName(NULL, pBindCtx, directory, nullptr, &spidl, nullptr)));
+        if (directory[0] != _T('\0'))
+            pShellFolder->ParseDisplayName(NULL, pBindCtx, directory, nullptr, &spidl, nullptr);
 
         if (!spidl)
         {
@@ -410,7 +488,9 @@ bool ParseCommandLine(_In_ PCWSTR lpCmdLine, _In_ int nShowCmd)
         DWORD index = 0;
         while (szname = ARRAYSIZE(name), ERROR_SUCCESS == reg.EnumKey(index++, name, &szname))
         {
-            const int id = std::stoi(name);
+            int id = 0;
+            if (!ParseId(name, id))
+                continue;
 
             CMiniExplorerWnd* wnd = GetMiniExplorer(id);
 
@@ -498,7 +578,15 @@ public:
         CMainWnd* main_wnd = new CMainWnd();
         s_MainWnd = main_wnd->Create(NULL);
 
-        if (!::ParseCommandLine(GetCommandLine(), nShowCmd))
+        // Hold a lock so that a window that fails to open doesn't post a WM_QUIT
+        // when its objects are released, which would close the other windows
+        Lock();
+        const bool parsed = ::ParseCommandLine(GetCommandLine(), nShowCmd);
+        const bool opened = !Registered<CMiniExplorerWnd>::get().empty();
+        Unlock();
+
+        // Without a window there would be no way for the user to exit
+        if (!parsed || !opened)
             return -1;
 
         HRESULT hr = __super::PreMessageLoop(nShowCmd);

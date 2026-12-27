@@ -13,6 +13,7 @@
 
 int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew);
 CMiniExplorerWnd* GetMiniExplorer(int id);
+bool ParseId(_In_z_ LPCTSTR str, int& id);
 
 HRESULT _CreateShellLink(PCWSTR pszArguments, PCWSTR pszTitle, PCWSTR pszIconLocation, int iIcon, IShellLink** ppsl)
 {
@@ -99,14 +100,20 @@ HRESULT _AddFavoritesToList(ICustomDestinationList* pcdl)
             DWORD index = 0;
             while (szname = ARRAYSIZE(name), ERROR_SUCCESS == reg.EnumKey(index++, name, &szname))
             {
+                int id = 0;
+                if (!ParseId(name, id))
+                    continue;
+
                 CRegKey childreg;
                 childreg.Open(reg, name);
 
                 CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
                 ULONG bytes = 0;
                 childreg.QueryBinaryValue(_T("pidl"), nullptr, &bytes);
-                spidl.AllocateBytes(bytes);
-                childreg.QueryBinaryValue(_T("pidl"), spidl, &bytes);
+                if (bytes == 0 || !spidl.AllocateBytes(bytes))
+                    continue;
+                if (childreg.QueryBinaryValue(_T("pidl"), spidl, &bytes) != ERROR_SUCCESS)
+                    continue;
 
                 CComHeapPtr<wchar_t> folder_name;
                 ATLVERIFY(SUCCEEDED(SHGetNameFromIDList(spidl, SIGDN_NORMALDISPLAY, &folder_name)));
@@ -142,7 +149,10 @@ HRESULT _Remove(IObjectArray* poaRemoved)
         const int offset = 6;
         if (_wcsnicmp(args, L"/Open ", offset) == 0)
         {
-            const int id = std::stoi(args + offset);
+            int id = 0;
+            if (!ParseId(args + offset, id))
+                continue;
+
             CMiniExplorerWnd* wnd = GetMiniExplorer(id);
             if (wnd != nullptr)
             {

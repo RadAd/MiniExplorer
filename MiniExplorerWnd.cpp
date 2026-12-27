@@ -248,7 +248,9 @@ public:
                 if (wFlags & SBSP_RELATIVE)
                 {
                     CComPtr<IShellFolder> pFolder;
-                    ATLVERIFY(SUCCEEDED(m_pFolder->BindToObject(pidl, 0, IID_PPV_ARGS(&pFolder))));
+                    const HRESULT hr = m_pFolder->BindToObject(pidl, 0, IID_PPV_ARGS(&pFolder));
+                    if (FAILED(hr))
+                        return hr;
 
                     CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
                     ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(pFolder, &spidl)));
@@ -308,8 +310,14 @@ public:
         _Out_ IShellView** ppshv) override
     {
         TRACE(__FUNCTIONW__ _T(" \n"));
-        if (ppshv != nullptr)
-            *ppshv = m_pShellView;
+        if (ppshv == nullptr)
+            return E_POINTER;
+
+        *ppshv = m_pShellView;
+        if (m_pShellView == nullptr)
+            return E_FAIL;
+
+        m_pShellView->AddRef();
         return S_OK;
     }
 
@@ -343,7 +351,7 @@ private:
     HWND m_hWnd = NULL;
     int m_id = -1;
     CComPtr<IShellFolder> m_pFolder;
-    IShellView* m_pShellView = nullptr;
+    IShellView* m_pShellView = nullptr; // Not ref counted to avoid a cycle, cleared when the view is destroyed
 };
 
 class CShellFolderViewEvents :
@@ -418,7 +426,12 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 #else
 
 #if 1
-    ATLVERIFY(SUCCEEDED(m_pShellFolder->CreateViewObject(m_hWnd, IID_PPV_ARGS(&m_pShellView))));
+    HRESULT hr = m_pShellFolder->CreateViewObject(m_hWnd, IID_PPV_ARGS(&m_pShellView));
+    if (FAILED(hr) || !m_pShellView)
+    {
+        m_hrCreate = FAILED(hr) ? hr : E_FAIL;
+        return -1;
+    }
 #else
     SFV_CREATE sfvc = {};
     sfvc.cbSize = sizeof(sfvc);
@@ -431,12 +444,11 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
     pCom->Init(m_hWnd, m_id, m_pShellFolder);
     m_pShellBrowser = pCom;
 
+    HWND hViewWnd = NULL;
     CComQIPtr<IShellView3> pShellView3(m_pShellView);
     if (pShellView3)
     {
-        HWND hViewWnd;
-        ATLVERIFY(SUCCEEDED(pShellView3->CreateViewWindow3(m_pShellBrowser, nullptr, SV3CVW3_FORCEFOLDERFLAGS | SV3CVW3_FORCEVIEWMODE, static_cast<FOLDERFLAGS>(-1), pSettings->flags, pSettings->ViewMode, nullptr, rc, &hViewWnd)));
-        m_hViewWnd = hViewWnd;
+        hr = pShellView3->CreateViewWindow3(m_pShellBrowser, nullptr, SV3CVW3_FORCEFOLDERFLAGS | SV3CVW3_FORCEVIEWMODE, static_cast<FOLDERFLAGS>(-1), pSettings->flags, pSettings->ViewMode, nullptr, rc, &hViewWnd);
     }
     // else TODO Implement IShellView2
     else
@@ -444,10 +456,15 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         FOLDERSETTINGS fs = {};
         fs.ViewMode = pSettings->ViewMode;
         fs.fFlags = pSettings->flags;  // https://docs.microsoft.com/en-gb/windows/win32/api/shobjidl_core/ne-shobjidl_core-folderflags
-        HWND hViewWnd;
-        ATLVERIFY(SUCCEEDED(m_pShellView->CreateViewWindow(nullptr, &fs, m_pShellBrowser, rc, &hViewWnd)));
-        m_hViewWnd = hViewWnd;
+        hr = m_pShellView->CreateViewWindow(nullptr, &fs, m_pShellBrowser, rc, &hViewWnd);
     }
+    if (FAILED(hr) || hViewWnd == NULL)
+    {
+        m_pShellBrowser->OnViewWindowActive(nullptr);
+        m_hrCreate = FAILED(hr) ? hr : E_FAIL;
+        return -1;
+    }
+    m_hViewWnd = hViewWnd;
     FixListViewHeader(m_hViewWnd);
 
     //CComQIPtr<IFolderView> pFolderView(m_pShellView);
@@ -524,12 +541,18 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         hMenu.CheckMenuItem(SM_FAVOURITE, MF_BYCOMMAND | (GetId() >= 0 ? MF_CHECKED : MF_UNCHECKED));
     }
 
+    m_hrCreate = S_OK;
     return 0;
 }
 
 void CMiniExplorerWnd::OnDestroy()
 {
     TRACE(__FUNCTIONW__ _T(" \n"));
+
+    // OnCreate failed so there is no view, and the saved settings should be left alone
+    if (FAILED(m_hrCreate))
+        return;
+
     ATLVERIFY(SUCCEEDED(RevokeDragDrop(m_hWnd)));
 
     CComPtr<IDispatch> viewDisp;
@@ -572,6 +595,7 @@ void CMiniExplorerWnd::OnDestroy()
 #else
     ATLVERIFY(SUCCEEDED(m_pShellView->UIActivate(SVUIA_DEACTIVATE)));
     ATLVERIFY(SUCCEEDED(m_pShellView->DestroyViewWindow()));
+    m_pShellBrowser->OnViewWindowActive(nullptr);
 #endif
 }
 

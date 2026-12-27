@@ -84,9 +84,16 @@ public:
         ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(m_pShellFolder, ppidl)));
     }
 
+    HRESULT GetCreateResult() const
+    {
+        return m_hrCreate;
+    }
+
     void OnFinalMessage(_In_ HWND /*hWnd*/) override
     {
-        delete this;
+        // If creation failed then the caller of Create still has to use and delete this
+        if (SUCCEEDED(m_hrCreate))
+            delete this;
     }
 
     HRESULT TranslateAccelerator(MSG* pmsg)
@@ -105,6 +112,7 @@ private:
     void OnSysCommand(UINT nID, CPoint point);
 
     int m_id;
+    HRESULT m_hrCreate = E_FAIL;    // S_OK once OnCreate has succeeded
     CComPtr<IShellFolder> m_pShellFolder;
     CComPtr<IShellView> m_pShellView;
 
