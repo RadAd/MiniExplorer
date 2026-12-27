@@ -3,12 +3,15 @@
 #include <dwmapi.h>
 #include <shdispid.h>
 #include <propvarutil.h>
+#include <uxtheme.h>
 
 #include <string>
 
 #include "Trace.h"
 
+#pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 std::wstring StringFromCLSID(REFCLSID rclsid)
 {
@@ -157,6 +160,38 @@ MiniExplorerSettings GetSettings(IShellView* pShellView)
     return settings;
 }
 
+// The header sends its notifications to the listview, which has no option for the header text colour
+LRESULT CALLBACK ListViewSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
+{
+    const bool bDark = dwRefData != 0;
+    switch (uMsg)
+    {
+    case WM_NOTIFY:
+        {
+            const NMHDR* pHdr = reinterpret_cast<const NMHDR*>(lParam);
+            if (bDark && pHdr->code == NM_CUSTOMDRAW && pHdr->hwndFrom == ListView_GetHeader(hWnd))
+            {
+                const NMCUSTOMDRAW* pDraw = reinterpret_cast<const NMCUSTOMDRAW*>(lParam);
+                switch (pDraw->dwDrawStage)
+                {
+                case CDDS_PREPAINT:
+                    return CDRF_NOTIFYITEMDRAW;
+
+                case CDDS_ITEMPREPAINT:
+                    SetTextColor(pDraw->hdc, RGB(250, 250, 250));
+                    return CDRF_DODEFAULT;
+                }
+            }
+        }
+        break;
+
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hWnd, ListViewSubclassProc, uIdSubclass);
+        break;
+    }
+    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+}
+
 void FixListViewHeader(HWND hViewWnd)
 {
     CWindow hListView = FindWindowEx(hViewWnd, NULL, WC_LISTVIEW, nullptr);
@@ -169,6 +204,12 @@ void FixListViewHeader(HWND hViewWnd)
         else
             style &= ~LVS_NOCOLUMNHEADER;
         hListView.SetWindowLong(GWL_STYLE, style);
+
+        const bool bDark = IsDarkTheme();
+        SetWindowSubclass(hListView, ListViewSubclassProc, 0, bDark);   // Only updates the data if already subclassed
+        const HWND hHeader = ListView_GetHeader(hListView);
+        if (hHeader != NULL)
+            SetWindowTheme(hHeader, bDark ? L"DarkMode_ItemsView" : L"ItemsView", nullptr);
     }
 }
 
@@ -530,7 +571,6 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         return -1;
     }
     m_hViewWnd = hViewWnd;
-    FixListViewHeader(m_hViewWnd);
 
     //CComQIPtr<IFolderView> pFolderView(m_pShellView);
     CComQIPtr<IFolderView2> pFolderView2(m_pShellView);
@@ -619,6 +659,8 @@ void CMiniExplorerWnd::ApplyTheme()
             ListView_SetTextBkColor(hListView, m_bDark ? RGB(61, 61, 61) : clrBackground);
         }
     }
+
+    FixListViewHeader(m_hViewWnd);
 
     RedrawWindow(nullptr, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
