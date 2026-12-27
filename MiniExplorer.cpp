@@ -345,12 +345,31 @@ bool OpenMiniExplorer(CRegKey& regParent, LPCTSTR lpszKeyName, const int id, con
     }
 }
 
+// Returns nullptr if cancelled
+PIDLIST_ABSOLUTE PickFolder()
+{
+    CComPtr<IFileOpenDialog> pDialog;
+    if (FAILED(pDialog.CoCreateInstance(CLSID_FileOpenDialog)))
+        return nullptr;
+
+    // Allow folders that aren't in the file system, ie Applications
+    FILEOPENDIALOGOPTIONS options = 0;
+    ATLVERIFY(SUCCEEDED(pDialog->GetOptions(&options)));
+    ATLVERIFY(SUCCEEDED(pDialog->SetOptions(options | FOS_PICKFOLDERS | FOS_ALLNONSTORAGEITEMS | FOS_DONTADDTORECENT)));
+    ATLVERIFY(SUCCEEDED(pDialog->SetTitle(L"Select a folder to open")));
+
+    CComPtr<IShellItem> pItem;
+    if (FAILED(pDialog->Show(NULL)) || FAILED(pDialog->GetResult(&pItem)))
+        return nullptr;
+
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    ATLVERIFY(SUCCEEDED(SHGetIDListFromObject(pItem, &pidl)));
+    return pidl;
+}
+
 bool AddMiniExplorer(_In_ int nShowCmd)
 {
-    BROWSEINFO bi = {};
-    bi.lpszTitle = _T("Select a folder to open");
-    bi.ulFlags = BIF_EDITBOX | BIF_NEWDIALOGSTYLE | BIF_BROWSEFILEJUNCTIONS;
-    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl(SHBrowseForFolder(&bi));
+    CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl(PickFolder());
     if (spidl)
     {
         // Process any favourites removed from the jump list first, otherwise adding one of them again would be undone
