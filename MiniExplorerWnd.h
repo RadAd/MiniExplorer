@@ -89,6 +89,7 @@ public:
         MSG_WM_EXITSIZEMOVE(OnExitSizeMove)
         MSG_WM_SETFOCUS(OnSetFocus)
         MSG_WM_DPICHANGED(OnDpiChanged)
+        MSG_WM_SETTINGCHANGE(OnSettingChange)
         MSG_WM_SYSCOMMAND(OnSysCommand)
     END_MSG_MAP()
 
@@ -135,6 +136,7 @@ public:
 private:
     void SetId(int id);
     void UpdateFavouriteMenu();
+    void ApplyTheme();
     void SaveSettings();
 
     int OnCreate(LPCREATESTRUCT lpCreateStruct);
@@ -145,11 +147,13 @@ private:
     void OnExitSizeMove();
     void OnSetFocus(CWindow wndOld);
     void OnDpiChanged(UINT nDpiX, UINT nDpiY, PRECT pRect);
+    void OnSettingChange(UINT uFlags, LPCTSTR lpszSection);
     void OnSysCommand(UINT nID, CPoint point);
 
     int m_id;
     HRESULT m_hrCreate = E_FAIL;    // S_OK once OnCreate has succeeded
     HICON m_hIcon = NULL;
+    bool m_bDark = false;
     CComPtr<IShellFolder> m_pShellFolder;
     CComHeapPtr<ITEMIDLIST_ABSOLUTE> m_pidl;    // What the folder was opened with, as not all folders can return their own
     CComPtr<IShellView> m_pShellView;

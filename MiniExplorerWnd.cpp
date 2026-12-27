@@ -1,11 +1,14 @@
 #include "MiniExplorerWnd.h"
 
+#include <dwmapi.h>
 #include <shdispid.h>
 #include <propvarutil.h>
 
 #include <string>
 
 #include "Trace.h"
+
+#pragma comment(lib, "dwmapi.lib")
 
 std::wstring StringFromCLSID(REFCLSID rclsid)
 {
@@ -78,6 +81,27 @@ inline void SetWindowBlur(HWND hWnd, bool bEnabled)
         }
         //FreeLibrary(hModule);
     }
+}
+
+bool IsHighContrast()
+{
+    HIGHCONTRAST hc = {};
+    hc.cbSize = sizeof(hc);
+    return SystemParametersInfo(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+// The app mode in Settings > Personalization > Colors
+bool IsDarkTheme()
+{
+    // High contrast themes have their own system colours
+    if (IsHighContrast())
+        return false;
+
+    DWORD light = 1;    // Windows uses light if there is no setting
+    CRegKey reg;
+    if (reg.Open(HKEY_CURRENT_USER, _T("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), KEY_READ) == ERROR_SUCCESS)
+        reg.QueryDWORDValue(_T("AppsUseLightTheme"), light);
+    return light == 0;
 }
 
 #define SM_FAVOURITE 1236
@@ -452,8 +476,6 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
     TRACE(__FUNCTIONW__ _T(" \n"));
     const MiniExplorerSettings* pSettings = static_cast<MiniExplorerSettings*>(lpCreateStruct->lpCreateParams);
 
-    SetWindowBlur(*this, true);
-
     CRect rc;
     GetClientRect(rc);
 
@@ -529,34 +551,9 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
     ATLVERIFY(SUCCEEDED(m_pShellView->UIActivate(SVUIA_ACTIVATE_NOFOCUS)));
 
-    HWND hListView = FindWindowEx(m_hViewWnd, NULL, WC_LISTVIEW, nullptr);
-
-    CComQIPtr<IVisualProperties> pVisualProperties(m_pShellView);
-    if (pVisualProperties)
-    {
-        if (true)
-        {
-            ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_TEXT, RGB(250, 250, 250))));
-            ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_BACKGROUND, RGB(0, 0, 0))));
-            ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_SORTCOLUMN, RGB(25, 25, 25))));
-            ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_SUBTEXT, RGB(100, 100, 100))));
-            ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_TEXTBACKGROUND, RGB(255, 0, 255))));    // TODO Not sure what this is?
-        }
-        else
-        {
-            pVisualProperties->SetTheme(L"DarkMode_Explorer", nullptr);
-        }
-    }
-    else if (hListView != NULL)
-    {
-        ListView_SetBkColor(hListView, RGB(0, 0, 0));
-        ListView_SetTextColor(hListView, RGB(250, 250, 250));
-        ListView_SetTextBkColor(hListView, RGB(61, 61, 61));
-        ListView_SetOutlineColor(hListView, RGB(255, 0, 255));    // TODO Not sure what this is?
-
-        //ListView_SetView(hListView, LV_VIEW_SMALLICON);
-    }
 #endif
+
+    ApplyTheme();
 
     CComQIPtr<IDropTarget> pDropTarget(m_pShellView);
     ATLVERIFY(pDropTarget);
@@ -586,6 +583,44 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
     m_hrCreate = S_OK;
     return 0;
+}
+
+void CMiniExplorerWnd::ApplyTheme()
+{
+    m_bDark = IsDarkTheme();
+
+    const BOOL bDarkCaption = m_bDark;
+    DwmSetWindowAttribute(m_hWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDarkCaption, sizeof(bDarkCaption));  // Fails on older versions of Windows
+    // Black is drawn as transparent when blurred, so dark text would be unreadable
+    SetWindowBlur(*this, m_bDark);
+
+    // The system colours don't change with the dark theme, but do with high contrast themes
+    const COLORREF clrText = m_bDark ? RGB(250, 250, 250) : GetSysColor(COLOR_WINDOWTEXT);
+    const COLORREF clrBackground = m_bDark ? RGB(0, 0, 0) : GetSysColor(COLOR_WINDOW);
+
+    CComQIPtr<IVisualProperties> pVisualProperties(m_pShellView);
+    if (pVisualProperties)
+    {
+        const COLORREF clrSortColumn = m_bDark ? RGB(25, 25, 25) : IsHighContrast() ? clrBackground : RGB(245, 245, 245);
+        const COLORREF clrSubText = m_bDark ? RGB(100, 100, 100) : GetSysColor(COLOR_GRAYTEXT);
+        ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_TEXT, clrText)));
+        ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_BACKGROUND, clrBackground)));
+        ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_SORTCOLUMN, clrSortColumn)));
+        ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_SUBTEXT, clrSubText)));
+        ATLVERIFY(SUCCEEDED(pVisualProperties->SetColor(VPCF_TEXTBACKGROUND, clrBackground)));
+    }
+    else
+    {
+        HWND hListView = FindWindowEx(m_hViewWnd, NULL, WC_LISTVIEW, nullptr);
+        if (hListView != NULL)
+        {
+            ListView_SetBkColor(hListView, clrBackground);
+            ListView_SetTextColor(hListView, clrText);
+            ListView_SetTextBkColor(hListView, m_bDark ? RGB(61, 61, 61) : clrBackground);
+        }
+    }
+
+    RedrawWindow(nullptr, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 void CMiniExplorerWnd::SaveSettings()
@@ -682,7 +717,7 @@ void CMiniExplorerWnd::OnEnterSizeMove()
 
 void CMiniExplorerWnd::OnExitSizeMove()
 {
-    SetWindowBlur(*this, true);
+    SetWindowBlur(*this, m_bDark);
 }
 
 void CMiniExplorerWnd::OnSetFocus(CWindow wndOld)
@@ -696,6 +731,14 @@ void CMiniExplorerWnd::OnDpiChanged(UINT nDpiX, UINT nDpiY, PRECT pRect)
 {
     TRACE(__FUNCTIONW__ _T(" \n"));
     SetWindowPos(NULL, pRect, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void CMiniExplorerWnd::OnSettingChange(UINT uFlags, LPCTSTR lpszSection)
+{
+    TRACE(__FUNCTIONW__ _T(" \n"));
+    if (uFlags == SPI_SETHIGHCONTRAST || (lpszSection != nullptr && _tcscmp(lpszSection, _T("ImmersiveColorSet")) == 0))
+        ApplyTheme();
+    SetMsgHandled(FALSE);
 }
 
 void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
