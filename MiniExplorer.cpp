@@ -738,7 +738,10 @@ public:
 
         // Without a window there would be no way for the user to exit
         if (!opened)
-            return -1;
+        {
+            m_bDelayShutdown = false;   // No other threads to wait for
+            return S_FALSE;
+        }
 
         HRESULT hr = __super::PreMessageLoop(nShowCmd);
         if (FAILED(hr))
