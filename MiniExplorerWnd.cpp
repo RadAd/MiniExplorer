@@ -133,6 +133,7 @@ void SetMenuTheme(bool bDark)
 #define SM_FAVOURITE 1236
 #define SM_OPEN_IN_EXPLORER 1234
 #define SM_OPEN_UP 1235
+#define SM_HIDE_SHORTCUT_ARROWS 1237
 
 int Find(CRegKey& reg, PCUIDLIST_ABSOLUTE pidl, bool& isnew);
 void AddMRU(CRegKey& reg, int id);
@@ -213,6 +214,25 @@ LRESULT CALLBACK ListViewSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         break;
     }
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+}
+
+// The listview asks the view for the overlay of each item, and there is no option to exclude the shortcut arrow
+LRESULT CALLBACK ViewSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
+{
+    const bool bHideShortcutArrows = dwRefData != 0;
+    if (uMsg == WM_NCDESTROY)
+        RemoveWindowSubclass(hWnd, ViewSubclassProc, uIdSubclass);
+
+    const LRESULT result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+
+    if (bHideShortcutArrows && uMsg == WM_NOTIFY && reinterpret_cast<const NMHDR*>(lParam)->code == LVN_GETDISPINFOW)
+    {
+        static const int link = SHGetIconOverlayIndex(nullptr, IDO_SHGIOI_LINK);
+        LVITEMW& item = reinterpret_cast<NMLVDISPINFOW*>(lParam)->item;
+        if ((item.mask & LVIF_STATE) && link > 0 && (item.state & LVIS_OVERLAYMASK) == INDEXTOOVERLAYMASK(link))
+            item.state &= ~LVIS_OVERLAYMASK;
+    }
+    return result;
 }
 
 void FixListViewHeader(HWND hViewWnd)
@@ -642,14 +662,28 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         // TODO Shell_MergeMenus(hMenu, hMenuMerge, )
         hMenu.AppendMenu(MF_SEPARATOR);
         hMenu.AppendMenu(MF_STRING, SM_FAVOURITE, _T("Favourite"));
+        hMenu.AppendMenu(MF_STRING, SM_HIDE_SHORTCUT_ARROWS, _T("Hide shortcut arrows"));
         hMenu.AppendMenu(MF_STRING, SM_OPEN_IN_EXPLORER, _T("Open in Explorer..."));
         hMenu.AppendMenu(MF_STRING, SM_OPEN_UP, _T("Up..."));
 
         UpdateFavouriteMenu();
     }
 
+    SetHideShortcutArrows(pSettings->bHideShortcutArrows);
+
     m_hrCreate = S_OK;
     return 0;
+}
+
+void CMiniExplorerWnd::SetHideShortcutArrows(bool bHide)
+{
+    m_bHideShortcutArrows = bHide;
+    SetWindowSubclass(m_hViewWnd, ViewSubclassProc, 0, m_bHideShortcutArrows);  // Only updates the data if already subclassed
+    m_hViewWnd.RedrawWindow(nullptr, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+
+    CMenuHandle hMenu = GetSystemMenu(FALSE);
+    if (hMenu)
+        hMenu.CheckMenuItem(SM_HIDE_SHORTCUT_ARROWS, MF_BYCOMMAND | (m_bHideShortcutArrows ? MF_CHECKED : MF_UNCHECKED));
 }
 
 void CMiniExplorerWnd::ApplyTheme()
@@ -733,6 +767,7 @@ void CMiniExplorerWnd::SaveSettings()
     ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("view"), settings.ViewMode));
     ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("flags"), settings.flags));
     ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("iconsize"), settings.iIconSize));
+    ATLVERIFY(ERROR_SUCCESS == reg.SetDWORDValue(_T("hidearrows"), m_bHideShortcutArrows));
 }
 
 void CMiniExplorerWnd::OnEndSession(BOOL bEnding, UINT uLogOff)
@@ -837,6 +872,10 @@ void CMiniExplorerWnd::OnSysCommand(UINT nID, CPoint point)
         }
 
         CreateJumpList();
+        break;
+
+    case SM_HIDE_SHORTCUT_ARROWS:
+        SetHideShortcutArrows(!m_bHideShortcutArrows);
         break;
 
     case SM_OPEN_IN_EXPLORER:

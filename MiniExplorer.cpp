@@ -332,6 +332,10 @@ bool OpenMiniExplorer(CRegKey& regParent, LPCTSTR lpszKeyName, const int id, con
     settings.flags = static_cast<FOLDERFLAGS>(QueryDWORDValue(childreg, _T("flags"), settings.flags));
     settings.iIconSize = static_cast<int>(QueryDWORDValue(childreg, _T("iconsize"), settings.iIconSize));
 
+    DWORD hidearrows = 0;   // Entries from previous versions don't have this
+    childreg.QueryDWORDValue(_T("hidearrows"), hidearrows);
+    settings.bHideShortcutArrows = hidearrows != 0;
+
     CComHeapPtr<ITEMIDLIST_ABSOLUTE> spidl;
     if (!QueryPidl(childreg, spidl))
     {

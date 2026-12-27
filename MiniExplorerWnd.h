@@ -54,6 +54,7 @@ struct MiniExplorerSettings
     FOLDERVIEWMODE ViewMode;
     FOLDERFLAGS flags;
     int iIconSize;
+    bool bHideShortcutArrows;
 };
 
 class CMiniExplorerWnd : public CWindowImpl<CMiniExplorerWnd, CWindow, CMiniExplorerTraits>,
@@ -136,6 +137,7 @@ public:
 private:
     void SetId(int id);
     void UpdateFavouriteMenu();
+    void SetHideShortcutArrows(bool bHide);
     void ApplyTheme();
     void SaveSettings();
 
@@ -154,6 +156,7 @@ private:
     HRESULT m_hrCreate = E_FAIL;    // S_OK once OnCreate has succeeded
     HICON m_hIcon = NULL;
     bool m_bDark = false;
+    bool m_bHideShortcutArrows = false;
     CComPtr<IShellFolder> m_pShellFolder;
     CComHeapPtr<ITEMIDLIST_ABSOLUTE> m_pidl;    // What the folder was opened with, as not all folders can return their own
     CComPtr<IShellView> m_pShellView;
