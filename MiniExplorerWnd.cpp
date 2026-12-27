@@ -107,6 +107,29 @@ bool IsDarkTheme()
     return light == 0;
 }
 
+// Menus only follow the theme if the process asks for it, but there is no documented way to do that
+void SetMenuTheme(bool bDark)
+{
+    // These are only known by ordinal, so don't use them on a version of Windows where they could be something else
+    typedef LONG(WINAPI* pRtlGetVersion)(OSVERSIONINFOW*);
+    const pRtlGetVersion RtlGetVersion = (pRtlGetVersion) GetProcAddress(GetModuleHandle(TEXT("ntdll.dll")), "RtlGetVersion");
+    OSVERSIONINFOW version = { sizeof(version) };
+    if (RtlGetVersion == nullptr || RtlGetVersion(&version) != 0 || version.dwMajorVersion < 10 || version.dwBuildNumber < 18362)
+        return;
+
+    enum PreferredAppMode { Default, AllowDark, ForceDark, ForceLight };
+    typedef PreferredAppMode(WINAPI* pSetPreferredAppMode)(PreferredAppMode);
+    typedef void(WINAPI* pFlushMenuThemes)();
+    const HMODULE hModule = GetModuleHandle(TEXT("uxtheme.dll"));
+    const pSetPreferredAppMode SetPreferredAppMode = (pSetPreferredAppMode) GetProcAddress(hModule, MAKEINTRESOURCEA(135));
+    const pFlushMenuThemes FlushMenuThemes = (pFlushMenuThemes) GetProcAddress(hModule, MAKEINTRESOURCEA(136));
+    if (SetPreferredAppMode != nullptr && FlushMenuThemes != nullptr)
+    {
+        SetPreferredAppMode(bDark ? ForceDark : ForceLight);
+        FlushMenuThemes();
+    }
+}
+
 #define SM_FAVOURITE 1236
 #define SM_OPEN_IN_EXPLORER 1234
 #define SM_OPEN_UP 1235
@@ -207,9 +230,10 @@ void FixListViewHeader(HWND hViewWnd)
 
         const bool bDark = IsDarkTheme();
         SetWindowSubclass(hListView, ListViewSubclassProc, 0, bDark);   // Only updates the data if already subclassed
+        SetWindowTheme(hListView, bDark ? L"DarkMode_Explorer" : L"Explorer", nullptr);    // For the scroll bars
         const HWND hHeader = ListView_GetHeader(hListView);
         if (hHeader != NULL)
-            SetWindowTheme(hHeader, bDark ? L"DarkMode_ItemsView" : L"ItemsView", nullptr);
+            SetWindowTheme(hHeader, bDark ? L"DarkMode_ItemsView" : nullptr, nullptr);
     }
 }
 
@@ -517,6 +541,9 @@ int CMiniExplorerWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
     TRACE(__FUNCTIONW__ _T(" \n"));
     const MiniExplorerSettings* pSettings = static_cast<MiniExplorerSettings*>(lpCreateStruct->lpCreateParams);
 
+    // The shell's own menus use whatever is set when the view is created
+    SetMenuTheme(IsDarkTheme());
+
     CRect rc;
     GetClientRect(rc);
 
@@ -631,6 +658,8 @@ void CMiniExplorerWnd::ApplyTheme()
 
     const BOOL bDarkCaption = m_bDark;
     DwmSetWindowAttribute(m_hWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDarkCaption, sizeof(bDarkCaption));  // Fails on older versions of Windows
+    SetMenuTheme(m_bDark);
+
     // Black is drawn as transparent when blurred, so dark text would be unreadable
     SetWindowBlur(*this, m_bDark);
 
